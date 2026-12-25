@@ -61,6 +61,8 @@ cursor --install-extension akitogo.cursor-token-usage
 
 首次启动会询问是否允许读取本机 Cursor 会话。允许后从 `state.vscdb` 读取 `cursorAuth/accessToken` 与用户 id，拼成 `WorkosCursorSessionToken` Cookie，**只发给 `cursor.com`**。也可以拒绝，改为手动设置 Token。
 
+**Cursor 3.27+（加密存储）**：`cursorAuth/accessToken` 可能带 `cursor-safe-storage:v1:` 前缀。扩展在本机解密后再拼 Cookie（Windows：`Local State` + DPAPI + AES-256-GCM；macOS：Keychain + AES-128-CBC）。用户 id 优先 Sentry/session，其次 `cachedScopedProfile.authId`，再 `cachedSignUpId`。401 时会清缓存并重新读库解密重试，自动读取开启时优先于旧的手动 Token。命令面板 **Reset Local Session Access Choice** 可重置本机读取授权；**Show Connection Diagnostics** 可查看密文/解密状态与用户 id 来源（不记录 Token 明文）。
+
 | 系统 | 会话文件 |
 | --- | --- |
 | macOS | `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` |
@@ -358,6 +360,8 @@ The status bar should show usage. If the session is missing it shows **Set Token
 ## Authentication
 
 On first launch the extension asks before reading the local Cursor session. After you allow it, it reads `cursorAuth/accessToken` and the user id from `state.vscdb`, builds a `WorkosCursorSessionToken` cookie, and sends it to **`cursor.com` only**. You can decline and set a token manually instead.
+
+**Cursor 3.27+ (encrypted at rest):** `cursorAuth/accessToken` may use a `cursor-safe-storage:v1:` prefix. The extension decrypts locally before building the cookie (Windows: `Local State` + DPAPI + AES-256-GCM; macOS: Keychain + AES-128-CBC). User id resolution prefers Sentry/session JSON, then `cachedScopedProfile.authId`, then `cachedSignUpId`. On HTTP 401 it clears caches, re-reads and decrypts, and retries once; auto-read takes priority over a stale manual token. **Reset Local Session Access Choice** resets consent; **Show Connection Diagnostics** shows ciphertext/decrypt status and user-id source without logging token plaintext.
 
 | OS | Session file |
 | --- | --- |

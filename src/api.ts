@@ -20,7 +20,6 @@ const ALLOWED_HOSTS = new Set(["cursor.com", "www.cursor.com"]);
 const PCT_RE = /(\d+(?:\.\d+)?)\s*%/;
 
 let secretStorage: vscode.SecretStorage | null = null;
-let autoTokenFailed = false;
 let authSource: "auto" | "manual" | "unavailable" = "unavailable";
 
 export function getAuthSource(): "auto" | "manual" | "unavailable" {
@@ -47,35 +46,53 @@ function log(msg: string): void {
   outputChannel.appendLine(`[${new Date().toLocaleTimeString()}] ${msg}`);
 }
 
-async function getSessionToken(): Promise<{ userId: string; cookieValue: string } | null> {
-  authSource = "unavailable";
-  if (!autoTokenFailed && isAutoReadEnabled()) {
-    const userId = await getUserId();
-    const accessToken = userId ? await getAccessToken() : null;
+interface SessionTokenOptions {
+  ignoreManual?: boolean;
+}
+
+async function getSessionToken(
+  options: SessionTokenOptions = {},
+): Promise<{ userId: string; cookieValue: string } | null> {
+  if (isAutoReadEnabled()) {
+    const [userId, accessToken] = await Promise.all([getUserId(), getAccessToken()]);
     if (userId && accessToken) {
-      const cookieValue = `${userId}%3A%3A${accessToken}`;
+      const cookieValue = `${userId}%3A%3A${encodeURIComponent(accessToken)}`;
       if (COOKIE_SAFE_RE.test(cookieValue)) {
         log(`token 来源: 自动 (${userId.slice(0, 10)}...)`);
         authSource = "auto";
         return { userId, cookieValue };
       }
+      log("自动 token 拼出的 Cookie 含非法字符，无法使用");
+    } else {
+      log(
+        `自动读取未完成: userId=${userId ? "ok" : "missing"}, accessToken=${accessToken ? "ok" : "missing"}`,
+      );
     }
   }
+
+  if (options.ignoreManual) {
+    authSource = "unavailable";
+    return null;
+  }
+
+  if (isAutoReadEnabled()) {
+    log("自动读取不可用，回退到手动 Token");
+  }
+
   const manualToken = await getSecretToken();
   if (manualToken) {
     if (!COOKIE_SAFE_RE.test(manualToken)) {
-      autoTokenFailed = false;
       return null;
     }
-    autoTokenFailed = false;
     const manualUserId = manualToken.split("%3A%3A")[0];
     if (!/^user_[a-zA-Z0-9]{20,}$/.test(manualUserId)) return null;
     log(`token 来源: 手动 (${manualUserId.slice(0, 10)}...)`);
     authSource = "manual";
     return { userId: manualUserId, cookieValue: manualToken };
   }
-  autoTokenFailed = false;
+
   log("无法获取 Session Token");
+  authSource = "unavailable";
   return null;
 }
 
@@ -380,11 +397,9 @@ function makeRequest(
         res.resume();
         log(`${method} ${url} → 401，清除缓存并重试`);
         clearCachedToken();
-        autoTokenFailed = true;
         if (retryOnAuth) {
           retryRequest(method, url, body).then(safeResolve);
         } else {
-          autoTokenFailed = false;
           safeResolve(null);
         }
         return;
@@ -450,7 +465,12 @@ async function retryRequest(
   url: string,
   body: Record<string, unknown> | null,
 ): Promise<Record<string, unknown> | null> {
-  const session = await getSessionToken();
+  let session = await getSessionToken({ ignoreManual: true });
+  if (session) {
+    const result = await makeRequest(method, url, body, session.cookieValue, false);
+    if (result) return result;
+  }
+  session = await getSessionToken();
   if (!session) return null;
   return makeRequest(method, url, body, session.cookieValue, false);
 }
