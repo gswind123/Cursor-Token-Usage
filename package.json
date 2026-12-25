@@ -32,7 +32,8 @@
       { "command": "cursor-token-usage.setStatusBarAlignment", "title": "%cmd.setStatusBarAlignment%" },
       { "command": "cursor-token-usage.configureAlerts", "title": "%cmd.configureAlerts%" },
       { "command": "cursor-token-usage.configureBudget", "title": "%cmd.configureBudget%" },
-      { "command": "cursor-token-usage.showDiagnostics", "title": "%cmd.showDiagnostics%" }
+      { "command": "cursor-token-usage.showDiagnostics", "title": "%cmd.showDiagnostics%" },
+      { "command": "cursor-token-usage.resetLocalSessionConsent", "title": "%cmd.resetLocalSessionConsent%" }
     ],
     "configuration": {
       "title": "%config.title%",

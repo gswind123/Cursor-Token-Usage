@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
+const { DatabaseSync } = require('node:sqlite');
 
 function vscodeMock() {
   return {
@@ -17,7 +18,7 @@ function load(name, mocks = {}, vscode = vscodeMock(), timers = {}) {
   const exports = {};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'out', `${name}.js`), 'utf8'), {
     exports, require: key => key === 'vscode' ? vscode : key in mocks ? mocks[key] : key.startsWith('./') ? load(key.slice(2), mocks, vscode, timers) : require(key),
-    Date, Buffer, URL, setTimeout, clearTimeout, ...timers,
+    Date, Buffer, URL, setTimeout, clearTimeout, process, ...timers,
   }, { filename: `${name}.js` });
   return exports;
 }
@@ -587,7 +588,17 @@ test('budget and diagnostic commands are wired to notifications, global settings
   }
   const extension = load('extension', {
     './api': { initSecretStorage() {}, getAuthSource: () => 'manual' },
-    './credentials': { setAutoReadEnabled() {} }, './tracker': { UsageTracker: Tracker },
+    './credentials': {
+      setAutoReadEnabled() {},
+      clearCachedToken() {},
+      getCredentialDiagnostics: () => ({
+        autoReadEnabled: false,
+        accessTokenEncrypted: null,
+        decryptOutcome: 'notAttempted',
+        decryptError: null,
+        userIdSource: null,
+      }),
+    }, './tracker': { UsageTracker: Tracker },
     './panel': { UsagePanel: {} },
     './treeView': { formatPct: String, formatTokens: String, membershipLabel: String },
   }, vscode, { setTimeout: () => 1, clearTimeout() {} });
@@ -938,4 +949,101 @@ test('header shows the billing period and allowance card owns the reset countdow
   assert.equal((html.match(/<p class="hero-sub">Reset in:/g) || []).length, 1);
   const invalid = panelFixture({ snap: snapshot({ billingCycleStart: '', billingCycleEnd: 'invalid' }) }).view.webview.html;
   assert.doesNotMatch(invalid, /NaN|<p class="hero-sub">Reset in:|Cycle: invalid/);
+});
+
+function apiWithCredentials(credentials, statusForPath) {
+  const calls = [];
+  const https = { request(options, callback) {
+    const req = new EventEmitter();
+    let body = '';
+    req.setTimeout = () => req;
+    req.write = chunk => { body += chunk; };
+    req.destroy = () => {};
+    req.end = () => queueMicrotask(() => {
+      const data = body ? JSON.parse(body) : {};
+      calls.push({ path: options.path, data });
+      const res = new EventEmitter();
+      const status = statusForPath ? statusForPath(options.path, calls.length) : 200;
+      res.statusCode = status;
+      res.resume = () => {};
+      callback(res);
+      if (status === 401) {
+        res.emit('end');
+        return;
+      }
+      const value = options.path.endsWith('usage-summary') ? { billingCycleStart: '2026-09-01T00:00:00Z' }
+        : options.path.includes('aggregated') ? { aggregations: [] }
+          : { usageEventsDisplay: [], totalUsageEventsCount: 0 };
+      res.emit('data', Buffer.from(JSON.stringify(value)));
+      res.emit('end');
+    });
+    return req;
+  } };
+  const api = load('api', { https, './credentials': credentials });
+  api.initSecretStorage({ get: async () => 'user_12345678901234567890%3A%3Astale-manual-token' });
+  return { api, calls };
+}
+
+test('auto session is preferred over a stale manual token when auto-read is enabled', async () => {
+  const userId = 'user_12345678901234567890';
+  const credentials = {
+    isAutoReadEnabled: () => true,
+    getUserId: async () => userId,
+    getAccessToken: async () => 'auto-access-jwt.token',
+    clearCachedToken() {},
+  };
+  const { api } = apiWithCredentials(credentials);
+  await api.fetchUsage();
+  assert.equal(api.getAuthSource(), 'auto');
+});
+
+test('401 refresh re-reads auto token before falling back to manual', async () => {
+  const userId = 'user_12345678901234567890';
+  let memToken = 'stale-jwt';
+  const credentials = {
+    isAutoReadEnabled: () => true,
+    getUserId: async () => userId,
+    getAccessToken: async () => memToken,
+    clearCachedToken() { memToken = 'fresh-jwt'; },
+  };
+  let summaryHits = 0;
+  const { api } = apiWithCredentials(credentials, (path) => {
+    if (path.endsWith('usage-summary')) {
+      summaryHits += 1;
+      return summaryHits === 1 ? 401 : 200;
+    }
+    return 200;
+  });
+  const result = await api.fetchUsage();
+  assert.ok(result.snapshot);
+  assert.equal(api.getAuthSource(), 'auto');
+  assert.equal(summaryHits, 2);
+});
+
+test('cachedScopedProfile authId provides user id when sentry files are absent', async () => {
+  const os = require('node:os');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cred-home-'));
+  const dbDir = path.join(root, '.config', 'Cursor', 'User', 'globalStorage');
+  fs.mkdirSync(dbDir, { recursive: true });
+  const dbPath = path.join(dbDir, 'state.vscdb');
+  const db = new DatabaseSync(dbPath);
+  db.exec('CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)');
+  db.prepare('INSERT INTO ItemTable VALUES (?, ?)').run(
+    'cursorAuth/cachedScopedProfile',
+    JSON.stringify({ authId: 'issuer|user_12345678901234567890' }),
+  );
+  db.close();
+  const oldHome = process.env.HOME;
+  process.env.HOME = root;
+  try {
+    const creds = load('credentials');
+    creds.setAutoReadEnabled(true);
+    creds.clearCachedToken();
+    const userId = await creds.getUserId();
+    assert.equal(userId, 'user_12345678901234567890');
+    assert.equal(creds.getCredentialDiagnostics().userIdSource, 'scopedProfile');
+  } finally {
+    process.env.HOME = oldHome;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

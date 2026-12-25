@@ -61,6 +61,8 @@ cursor --install-extension akitogo.cursor-token-usage
 
 首次启动会询问是否允许读取本机 Cursor 会话。允许后从 `state.vscdb` 读取 `cursorAuth/accessToken` 与用户 id，拼成 `WorkosCursorSessionToken` Cookie，**只发给 `cursor.com`**。也可以拒绝，改为手动设置 Token。
 
+**Cursor 3.27+（加密存储）**：当 `cursor.storage.authTokenEncryptionAtRest` 为 `true` 时，`cursorAuth/accessToken` 会以 `cursor-safe-storage:v1:` 前缀保存。本扩展会在本机解密后再拼 Cookie（Windows：从 `Local State` 的 DPAPI 密钥解出 AES-256-GCM；macOS：Keychain + AES-128-CBC）。用户 id 优先来自 Sentry/session 文件，其次 `cursorAuth/cachedScopedProfile` 的 `authId`，再回退 `cachedSignUpId`。接口返回 401 时会先清缓存、重新读库解密并重试一次，不会因为有旧的手动 Token 就跳过自动读取。命令面板 **Reset Local Session Access Choice** 可重置本机读取授权；**Show Connection Diagnostics** 可查看是否检测到密文、解密结果与用户 id 来源（不含任何 Token 明文）。
+
 | 系统 | 会话文件 |
 | --- | --- |
 | macOS | `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb` |
@@ -358,6 +360,8 @@ The status bar should show usage. If the session is missing it shows **Set Token
 ## Authentication
 
 On first launch the extension asks before reading the local Cursor session. After you allow it, it reads `cursorAuth/accessToken` and the user id from `state.vscdb`, builds a `WorkosCursorSessionToken` cookie, and sends it to **`cursor.com` only**. You can decline and set a token manually instead.
+
+**Cursor 3.27+ (encrypted at rest):** when `cursor.storage.authTokenEncryptionAtRest` is `true`, `cursorAuth/accessToken` is stored with a `cursor-safe-storage:v1:` prefix. This extension decrypts it locally before building the cookie (Windows: DPAPI key from `Local State` + AES-256-GCM; macOS: Keychain + AES-128-CBC). User id resolution prefers Sentry/session JSON, then `cursorAuth/cachedScopedProfile.authId`, then `cachedSignUpId`. On HTTP 401 it clears caches, re-reads and decrypts from disk, and retries once before falling back to a manual token. Use **Reset Local Session Access Choice** to reset consent, and **Show Connection Diagnostics** to see ciphertext detection, decrypt status, and user-id source—never token plaintext.
 
 | OS | Session file |
 | --- | --- |

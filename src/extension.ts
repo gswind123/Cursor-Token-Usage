@@ -9,7 +9,7 @@ import {
   initSecretStorage,
   storeSecretToken,
 } from "./api";
-import { setAutoReadEnabled } from "./credentials";
+import { clearCachedToken, getCredentialDiagnostics, setAutoReadEnabled } from "./credentials";
 import { BudgetMetric, BudgetMonitor } from "./budget";
 import { summarizeModels } from "./modelBreakdown";
 import { summarizeToday } from "./today";
@@ -60,6 +60,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("cursor-token-usage.configureAlerts", configureAlerts),
     vscode.commands.registerCommand("cursor-token-usage.configureBudget", configureBudget),
     vscode.commands.registerCommand("cursor-token-usage.showDiagnostics", showDiagnostics),
+    vscode.commands.registerCommand("cursor-token-usage.resetLocalSessionConsent", resetLocalSessionConsent),
     vscode.window.onDidChangeWindowState((state) => {
       windowFocused = state.focused;
       startPolling();
@@ -572,9 +573,37 @@ async function configureBudget(): Promise<void> {
   await checkBudget();
 }
 
+async function resetLocalSessionConsent(): Promise<void> {
+  const confirm = vscode.l10n.t("Reset and ask again");
+  const cancel = vscode.l10n.t("Cancel");
+  const pick = await vscode.window.showWarningMessage(
+    vscode.l10n.t(
+      "This clears your choice about reading the local Cursor session. You will be asked again after you reload the window, or you can allow access immediately.",
+    ),
+    confirm,
+    cancel,
+  );
+  if (pick !== confirm) return;
+  await extensionContext.globalState.update(CONSENT_KEY, undefined);
+  clearCachedToken();
+  setAutoReadEnabled(false);
+  const allowNow = vscode.l10n.t("Allow now");
+  const reloadLater = vscode.l10n.t("Reload later");
+  const after = await vscode.window.showInformationMessage(
+    vscode.l10n.t("Local session consent was reset."),
+    allowNow,
+    reloadLater,
+  );
+  if (after === allowNow) {
+    await ensureSessionConsent();
+    if (hasPollConsumer()) void tracker.poll(true);
+  }
+}
+
 function showDiagnostics(): void {
   const diag = tracker.diagnostics;
   const snapshot = tracker.lastSnapshot;
+  const creds = getCredentialDiagnostics();
   const stateLabels: Record<string, string> = {
     unknown: vscode.l10n.t("Unknown (poll did not finish)"),
     notRequested: vscode.l10n.t("Not requested"), pending: vscode.l10n.t("Pending"),
@@ -583,11 +612,38 @@ function showDiagnostics(): void {
   const source = getAuthSource();
   const sourceLabel = source === "auto" ? vscode.l10n.t("Local Cursor session")
     : source === "manual" ? vscode.l10n.t("Manually supplied token") : vscode.l10n.t("Unavailable");
+  const encryptedLabel =
+    creds.accessTokenEncrypted === null
+      ? vscode.l10n.t("Unknown (not read yet)")
+      : creds.accessTokenEncrypted
+        ? vscode.l10n.t("Yes (cursor-safe-storage)")
+        : vscode.l10n.t("No (legacy plaintext JWT)");
+  const decryptLabels: Record<string, string> = {
+    notAttempted: vscode.l10n.t("Not attempted"),
+    missing: vscode.l10n.t("Missing from database"),
+    plain: vscode.l10n.t("Succeeded (plaintext)"),
+    decrypted: vscode.l10n.t("Succeeded (decrypted)"),
+    failed: vscode.l10n.t("Failed"),
+  };
+  const userIdLabels: Record<string, string> = {
+    sentry: vscode.l10n.t("Sentry or session JSON"),
+    scopedProfile: vscode.l10n.t("cachedScopedProfile.authId"),
+    signUpId: vscode.l10n.t("cachedSignUpId"),
+  };
+  const userIdLabel =
+    creds.userIdSource && userIdLabels[creds.userIdSource]
+      ? userIdLabels[creds.userIdSource]
+      : vscode.l10n.t("Unavailable");
   const date = (value: Date | null) => value?.toLocaleString() || vscode.l10n.t("Never");
   const lines = [
     vscode.l10n.t("Connection diagnostics"),
     vscode.l10n.t("Captured at: {0}", new Date().toLocaleString()),
     vscode.l10n.t("Authentication source: {0}", sourceLabel),
+    vscode.l10n.t("Auto-read enabled: {0}", creds.autoReadEnabled ? vscode.l10n.t("Yes") : vscode.l10n.t("No")),
+    vscode.l10n.t("Encrypted token in database: {0}", encryptedLabel),
+    vscode.l10n.t("Token decrypt: {0}", decryptLabels[creds.decryptOutcome] ?? creds.decryptOutcome),
+    creds.decryptError ? vscode.l10n.t("Decrypt detail: {0}", creds.decryptError) : "",
+    vscode.l10n.t("User ID source: {0}", userIdLabel),
     vscode.l10n.t("Last attempt: {0}", date(diag.lastAttempt)),
     vscode.l10n.t("Last successful summary: {0}", date(diag.lastSuccess)),
     vscode.l10n.t("Usage summary: {0}", stateLabels[diag.summary]),
