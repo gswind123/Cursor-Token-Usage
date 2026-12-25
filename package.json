@@ -1,19 +1,19 @@
 {
-  "name": "cursor-token-usage",
+  "name": "cursor-token-usage-fork",
   "displayName": "%displayName%",
   "description": "%description%",
   "version": "1.1.5",
-  "publisher": "akitogo",
+  "publisher": "gswind123",
   "license": "MIT",
   "icon": "icon.png",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Akito-Go/Cursor-Token-Usage.git"
+    "url": "https://github.com/gswind123/Cursor-Token-Usage.git"
   },
   "bugs": {
-    "url": "https://github.com/Akito-Go/Cursor-Token-Usage/issues"
+    "url": "https://github.com/gswind123/Cursor-Token-Usage/issues"
   },
-  "homepage": "https://github.com/Akito-Go/Cursor-Token-Usage#readme",
+  "homepage": "https://github.com/gswind123/Cursor-Token-Usage#readme",
   "keywords": ["cursor", "token", "usage", "billing"],
   "engines": {
     "vscode": "^1.85.0"

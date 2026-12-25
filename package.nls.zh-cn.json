@@ -1,5 +1,5 @@
 {
-  "displayName": "Cursor Token Usage",
+  "displayName": "Cursor Token Usage (gswind123 Fork)",
   "description": "在 Cursor 状态栏查看 Token 用量、额度与接口费用。支持每日趋势、模型明细、数据完整性提示和可配置提醒。",
   "viewName": "Token Usage",
   "cmd.showDetails": "查看用量明细",

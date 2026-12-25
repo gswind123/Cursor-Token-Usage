@@ -1,5 +1,5 @@
 {
-  "displayName": "Cursor Token Usage",
+  "displayName": "Cursor Token Usage (gswind123 Fork)",
   "description": "Monitor Cursor token usage, allowances and API-reported costs from the status bar. Explore daily trends and model details, identify incomplete data and configure usage alerts.",
   "viewName": "Token Usage",
   "cmd.showDetails": "Show Token Usage Details",
