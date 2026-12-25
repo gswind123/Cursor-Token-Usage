@@ -211,6 +211,8 @@
   "Unknown (not read yet)": "未知（尚未读取）",
   "Yes (cursor-safe-storage)": "是（cursor-safe-storage）",
   "No (legacy plaintext JWT)": "否（旧版明文 JWT）",
+  "No (plaintext)": "否（明文）",
+  "No (missing)": "否（缺失）",
   "Token decrypt: {0}": "Token 解密：{0}",
   "Not attempted": "未尝试",
   "Missing from database": "数据库中缺失",

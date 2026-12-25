@@ -627,12 +627,14 @@ async function showDiagnostics(): Promise<void> {
   const source = getAuthSource();
   const sourceLabel = source === "auto" ? vscode.l10n.t("Local Cursor session")
     : source === "manual" ? vscode.l10n.t("Manually supplied token") : vscode.l10n.t("Unavailable");
+  const storageLabels: Record<string, string> = {
+    unknown: vscode.l10n.t("Unknown (not read yet)"),
+    missing: vscode.l10n.t("No (missing)"),
+    plaintext: vscode.l10n.t("No (plaintext)"),
+    safeStorage: vscode.l10n.t("Yes (cursor-safe-storage)"),
+  };
   const encryptedLabel =
-    creds.accessTokenEncrypted === null
-      ? vscode.l10n.t("Unknown (not read yet)")
-      : creds.accessTokenEncrypted
-        ? vscode.l10n.t("Yes (cursor-safe-storage)")
-        : vscode.l10n.t("No (legacy plaintext JWT)");
+    storageLabels[creds.accessTokenStorage] ?? creds.accessTokenStorage;
   const decryptLabels: Record<string, string> = {
     notAttempted: vscode.l10n.t("Not attempted"),
     missing: vscode.l10n.t("Missing from database"),

@@ -594,14 +594,14 @@ test('budget and diagnostic commands are wired to notifications, global settings
       isAutoReadEnabled: () => false,
       refreshAutoCredentials: async () => ({
         autoReadEnabled: false,
-        accessTokenEncrypted: null,
+        accessTokenStorage: 'unknown',
         decryptOutcome: 'notAttempted',
         decryptError: null,
         userIdSource: null,
       }),
       getCredentialDiagnostics: () => ({
         autoReadEnabled: false,
-        accessTokenEncrypted: null,
+        accessTokenStorage: 'unknown',
         decryptOutcome: 'notAttempted',
         decryptError: null,
         userIdSource: null,

@@ -19,12 +19,30 @@ export type DecryptOutcome =
   | "decrypted"
   | "failed";
 
+/** How accessToken is stored in state.vscdb (from actual DB bytes, not encryption-at-rest flags). */
+export type AccessTokenStorageKind = "unknown" | "missing" | "plaintext" | "safeStorage";
+
 export interface CredentialDiagnostics {
   autoReadEnabled: boolean;
-  accessTokenEncrypted: boolean | null;
+  accessTokenStorage: AccessTokenStorageKind;
   decryptOutcome: DecryptOutcome;
   decryptError: string | null;
   userIdSource: UserIdSource;
+}
+
+export function isCredentialDiagnosticPairConsistent(diag: CredentialDiagnostics): boolean {
+  switch (diag.accessTokenStorage) {
+    case "unknown":
+      return diag.decryptOutcome === "notAttempted";
+    case "missing":
+      return diag.decryptOutcome === "missing";
+    case "plaintext":
+      return diag.decryptOutcome === "plain";
+    case "safeStorage":
+      return diag.decryptOutcome === "decrypted" || diag.decryptOutcome === "failed";
+    default:
+      return false;
+  }
 }
 
 let cachedUserId: string | null = null;
@@ -33,7 +51,7 @@ let tokenCache: {
   token: string;
   stamp: number;
   decryptOutcome: DecryptOutcome;
-  accessTokenEncrypted: boolean | null;
+  accessTokenStorage: AccessTokenStorageKind;
   decryptError: string | null;
 } | null = null;
 let autoReadEnabled = false;
@@ -42,14 +60,13 @@ const DB_KEYS = [
   "cursorAuth/accessToken",
   "cursorAuth/cachedSignUpId",
   "cursorAuth/cachedScopedProfile",
-  "cursor.storage.authTokenEncryptionAtRest",
 ] as const;
 
 let dbCache: { path: string; stamp: number; values: Record<string, string> } | null = null;
 
 let lastDiagnostics: CredentialDiagnostics = {
   autoReadEnabled: false,
-  accessTokenEncrypted: null,
+  accessTokenStorage: "unknown",
   decryptOutcome: "notAttempted",
   decryptError: null,
   userIdSource: null,
@@ -97,7 +114,7 @@ export async function refreshAutoCredentials(): Promise<CredentialDiagnostics> {
 }
 
 function resetDecryptDiagnostics(): void {
-  lastDiagnostics.accessTokenEncrypted = null;
+  lastDiagnostics.accessTokenStorage = "unknown";
   lastDiagnostics.decryptOutcome = "notAttempted";
   lastDiagnostics.decryptError = null;
 }
@@ -166,14 +183,14 @@ export async function getAccessToken(): Promise<string | null> {
   if (!fs.existsSync(dbPath)) {
     log.appendLine(`数据库不存在: ${dbPath}`);
     lastDiagnostics.decryptOutcome = "missing";
-    lastDiagnostics.accessTokenEncrypted = null;
+    lastDiagnostics.accessTokenStorage = "missing";
     return null;
   }
 
   const stamp = dbStamp(dbPath);
   if (tokenCache && tokenCache.stamp === stamp) {
     lastDiagnostics.decryptOutcome = tokenCache.decryptOutcome;
-    lastDiagnostics.accessTokenEncrypted = tokenCache.accessTokenEncrypted;
+    lastDiagnostics.accessTokenStorage = tokenCache.accessTokenStorage;
     lastDiagnostics.decryptError = tokenCache.decryptError;
     return tokenCache.token;
   }
@@ -185,26 +202,25 @@ export async function getAccessToken(): Promise<string | null> {
   if (!raw) {
     log.appendLine("数据库中未找到 cursorAuth/accessToken");
     lastDiagnostics.decryptOutcome = "missing";
-    lastDiagnostics.accessTokenEncrypted = null;
+    lastDiagnostics.accessTokenStorage = "missing";
     return null;
   }
 
-  const encryptionFlag = await queryDb(dbPath, "cursor.storage.authTokenEncryptionAtRest");
-  const encrypted = isSafeStorageValue(raw) || encryptionFlag === "true";
-  lastDiagnostics.accessTokenEncrypted = encrypted;
-
   if (!isSafeStorageValue(raw)) {
+    lastDiagnostics.accessTokenStorage = "plaintext";
     lastDiagnostics.decryptOutcome = "plain";
     lastDiagnostics.decryptError = null;
     tokenCache = {
       token: raw,
       stamp,
       decryptOutcome: "plain",
-      accessTokenEncrypted: encrypted,
+      accessTokenStorage: "plaintext",
       decryptError: null,
     };
     return raw;
   }
+
+  lastDiagnostics.accessTokenStorage = "safeStorage";
 
   try {
     const plain = await decryptStoredToken(raw, {
@@ -217,7 +233,7 @@ export async function getAccessToken(): Promise<string | null> {
       token: plain,
       stamp,
       decryptOutcome: "decrypted",
-      accessTokenEncrypted: encrypted,
+      accessTokenStorage: "safeStorage",
       decryptError: null,
     };
     return plain;
