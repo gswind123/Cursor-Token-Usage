@@ -23,6 +23,7 @@
   "config.alertThreshold.totalTokens": "Token 总量增长达到此数量时提醒",
   "cmd.configureBudget": "配置金额提醒",
   "cmd.showDiagnostics": "查看连接诊断",
+  "cmd.resetLocalSessionConsent": "重置本机会话读取授权",
   "config.budgetAmount": "金额提醒的美元金额；0 为关闭这笔提醒。Cursor Models 和 Other Models 仍在 50%、80%、100% 提醒，受用量提醒总开关控制",
   "config.budgetMetric": "金额提醒口径：onDemand 为按需费用，included 为套餐内用量金额；只使用接口返回金额"
 }

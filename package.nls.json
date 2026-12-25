@@ -23,6 +23,7 @@
   "config.alertThreshold.totalTokens": "Alert when total tokens rise by this amount",
   "cmd.configureBudget": "Configure Amount Alert",
   "cmd.showDiagnostics": "Show Connection Diagnostics",
+  "cmd.resetLocalSessionConsent": "Reset Local Session Access Choice",
   "config.budgetAmount": "Dollar amount for the amount alert; 0 disables that alert. Cursor Models and Other Models still alert at 50%, 80% and 100% while usage alerts are on.",
   "config.budgetMetric": "Amount-alert basis: onDemand for on-demand spending, included for included-usage dollars. Uses API-reported amounts only."
 }
