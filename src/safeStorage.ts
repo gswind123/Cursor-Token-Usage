@@ -1,7 +1,7 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { ExecFileException, execFile } from "child_process";
+import { spawn } from "child_process";
 
 export const SAFE_STORAGE_PREFIX = "cursor-safe-storage:v1:";
 
@@ -13,7 +13,7 @@ const CBC_IV = Buffer.alloc(16, " ");
 const GCM_NONCE_LENGTH = 12;
 const GCM_TAG_LENGTH = 16;
 const DPAPI_PREFIX = "DPAPI";
-const KEY_COMMAND_TIMEOUT_MS = 60_000;
+const KEY_COMMAND_TIMEOUT_MS = 15_000;
 
 export class SafeStorageError extends Error {
   constructor(message: string) {
@@ -47,6 +47,23 @@ export function resetSafeStorageKeyCache(): void {
   keyCache.clear();
 }
 
+function localStateFingerprint(dbPath: string): string {
+  const localStatePath = path.join(path.dirname(dbPath), "..", "..", "Local State");
+  try {
+    const st = fs.statSync(localStatePath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "missing";
+  }
+}
+
+function buildKeyCacheKey(platform: NodeJS.Platform, version: string, dbPath: string): string {
+  if (platform === "win32") {
+    return `${platform}:${version}:${dbPath}:${localStateFingerprint(dbPath)}`;
+  }
+  return `${platform}:${version}:${dbPath}`;
+}
+
 export function isSafeStorageValue(value: string): boolean {
   return value.startsWith(SAFE_STORAGE_PREFIX);
 }
@@ -68,7 +85,7 @@ export async function decryptStoredToken(value: string, opts: DecryptOptions): P
   const version = blob.subarray(0, 3).toString("latin1");
   const payload = blob.subarray(3);
 
-  const cacheKey = `${platform}:${version}:${opts.dbPath}`;
+  const cacheKey = buildKeyCacheKey(platform, version, opts.dbPath);
   let keyPromise = keyCache.get(cacheKey);
   if (!keyPromise) {
     log(`Access token is encrypted (${version}); obtaining decryption key`);
@@ -272,27 +289,58 @@ function decryptWithKey(key: CipherKey, payload: Buffer, version: string): strin
   }
 }
 
-const defaultRunCommand: RunCommand = (command, args, timeoutMs, stdin) =>
+export const defaultRunCommand: RunCommand = (command, args, timeoutMs, stdin) =>
   new Promise((resolve, reject) => {
-    const execOptions: {
-      encoding: "utf8";
-      timeout: number;
-      windowsHide: boolean;
-      input?: string;
-    } = { encoding: "utf8", timeout: timeoutMs, windowsHide: true };
+    let timedOut = false;
+    let stdout = "";
+    let stderr = "";
+    const child = spawn(command, args, {
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeoutMs);
+
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+
+    child.stdin?.on("error", () => {
+      /* Child may exit before stdin drain; ignore EPIPE. */
+    });
+
     if (stdin !== undefined) {
-      execOptions.input = stdin;
+      child.stdin?.write(stdin);
     }
-    execFile(command, args, execOptions, (err, stdout, stderr) => {
-      if (err) {
-        const e = err as ExecFileException;
-        const status = e.killed
-          ? "timed out"
-          : e.code === "ENOENT"
-            ? "not found"
-            : `exited with code ${String(e.code)}`;
-        const detail = stderr?.trim();
-        reject(new Error(`${command} ${status}${detail ? `: ${detail}` : ""}`));
+    child.stdin?.end();
+
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
+        reject(new Error(`${command} not found`));
+        return;
+      }
+      reject(new Error(`${command} failed: ${err.message}`));
+    });
+
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(new Error(`${command} timed out`));
+        return;
+      }
+      if (code !== 0) {
+        const detail = stderr.trim();
+        reject(new Error(`${command} exited with code ${String(code)}${detail ? `: ${detail}` : ""}`));
         return;
       }
       resolve(stdout);

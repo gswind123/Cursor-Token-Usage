@@ -6,10 +6,14 @@ const {
   SafeStorageError,
   WIN_DPAPI_PS_ARGS,
   WIN_DPAPI_PS_SCRIPT,
+  defaultRunCommand,
   decryptStoredToken,
   isSafeStorageValue,
   resetSafeStorageKeyCache,
 } = require('../out/safeStorage.js');
+
+const ECHO_STDIN_SCRIPT =
+  'process.stdin.setEncoding("utf8");let b="";process.stdin.on("data",c=>b+=c);process.stdin.on("end",()=>process.stdout.write(b));';
 
 const TEST_KEY = crypto.randomBytes(32);
 const DB_PATH = 'C:\\Users\\test\\AppData\\Roaming\\Cursor\\User\\globalStorage\\state.vscdb';
@@ -39,6 +43,26 @@ function mockRunner(key = TEST_KEY) {
   const readFile = () => LOCAL_STATE;
   return { runCommand, readFile, get dpapiCalls() { return dpapiCalls; }, get stdinSeen() { return stdinSeen; } };
 }
+
+test('defaultRunCommand pipes stdin to a real child process', async () => {
+  const out = await defaultRunCommand(process.execPath, ['-e', ECHO_STDIN_SCRIPT], 5000, 'PING123');
+  assert.equal(out, 'PING123');
+});
+
+test('defaultRunCommand closes stdin when stdin is undefined', async () => {
+  const out = await defaultRunCommand(process.execPath, ['-e', ECHO_STDIN_SCRIPT], 5000, undefined);
+  assert.equal(out, '');
+});
+
+test('defaultRunCommand reports timed out when the child hangs', async () => {
+  await assert.rejects(
+    () => defaultRunCommand(process.execPath, ['-e', 'setInterval(()=>{},2000);'], 300, undefined),
+    (err) => {
+      assert.match(err.message, /timed out/);
+      return true;
+    },
+  );
+});
 
 test('Windows DPAPI PowerShell script reads stdin via Console.In, not $input', () => {
   assert.match(WIN_DPAPI_PS_SCRIPT, /\[Console\]::In\.ReadToEnd\(\)\.Trim\(\)/);
