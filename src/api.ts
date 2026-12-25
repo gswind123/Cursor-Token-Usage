@@ -55,8 +55,8 @@ async function getSessionToken(
   options: SessionTokenOptions = {},
 ): Promise<{ userId: string; cookieValue: string } | null> {
   if (isAutoReadEnabled()) {
-    const userId = await getUserId();
-    const accessToken = userId ? await getAccessToken() : null;
+  // Always read DB + decrypt when auto is on (even if userId comes from sentry JSON only).
+    const [userId, accessToken] = await Promise.all([getUserId(), getAccessToken()]);
     if (userId && accessToken) {
       const cookieValue = `${userId}%3A%3A${encodeURIComponent(accessToken)}`;
       if (COOKIE_SAFE_RE.test(cookieValue)) {
@@ -65,12 +65,20 @@ async function getSessionToken(
         return { userId, cookieValue };
       }
       log("自动 token 拼出的 Cookie 含非法字符，无法使用");
+    } else {
+      log(
+        `自动读取未完成: userId=${userId ? "ok" : "missing"}, accessToken=${accessToken ? "ok" : "missing"}`,
+      );
     }
   }
 
   if (options.autoOnly || options.ignoreManual) {
     authSource = "unavailable";
     return null;
+  }
+
+  if (isAutoReadEnabled()) {
+    log("自动读取不可用，回退到手动 Token");
   }
 
   const manualToken = await getSecretToken();

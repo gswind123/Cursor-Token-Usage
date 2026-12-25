@@ -591,6 +591,14 @@ test('budget and diagnostic commands are wired to notifications, global settings
     './credentials': {
       setAutoReadEnabled() {},
       clearCachedToken() {},
+      isAutoReadEnabled: () => false,
+      refreshAutoCredentials: async () => ({
+        autoReadEnabled: false,
+        accessTokenEncrypted: null,
+        decryptOutcome: 'notAttempted',
+        decryptError: null,
+        userIdSource: null,
+      }),
       getCredentialDiagnostics: () => ({
         autoReadEnabled: false,
         accessTokenEncrypted: null,
@@ -611,7 +619,7 @@ test('budget and diagnostic commands are wired to notifications, global settings
   tracker.onUpdate();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(notices.length, 1);
-  commands.get('cursor-token-usage.showDiagnostics')();
+  await commands.get('cursor-token-usage.showDiagnostics')();
   assert.match(output.join('\n'), /Manually supplied token/);
   assert.match(output.join('\n'), /Usage events: Partial history/);
   assert.doesNotMatch(output.join('\n'), /private-account-id|WorkosCursorSessionToken/);
@@ -986,15 +994,89 @@ function apiWithCredentials(credentials, statusForPath) {
 
 test('auto session is preferred over a stale manual token when auto-read is enabled', async () => {
   const userId = 'user_12345678901234567890';
+  let accessReads = 0;
   const credentials = {
     isAutoReadEnabled: () => true,
     getUserId: async () => userId,
-    getAccessToken: async () => 'auto-access-jwt.token',
+    getAccessToken: async () => {
+      accessReads += 1;
+      return 'auto-access-jwt.token';
+    },
     clearCachedToken() {},
   };
   const { api } = apiWithCredentials(credentials);
   await api.fetchUsage();
   assert.equal(api.getAuthSource(), 'auto');
+  assert.ok(accessReads >= 1);
+});
+
+test('auto-read always reads accessToken from the database even without a resolved userId', async () => {
+  let accessReads = 0;
+  const credentials = {
+    isAutoReadEnabled: () => true,
+    getUserId: async () => null,
+    getAccessToken: async () => {
+      accessReads += 1;
+      return null;
+    },
+    clearCachedToken() {},
+  };
+  const { api } = apiWithCredentials(credentials);
+  await api.fetchUsage();
+  assert.equal(accessReads, 1);
+  assert.equal(api.getAuthSource(), 'manual');
+});
+
+test('clearCachedToken keeps decrypt diagnostics for troubleshooting', async () => {
+  const os = require('node:os');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cred-cache-home-'));
+  const dbDir = path.join(root, '.config', 'Cursor', 'User', 'globalStorage');
+  fs.mkdirSync(dbDir, { recursive: true });
+  const dbPath = path.join(dbDir, 'state.vscdb');
+  const db = new DatabaseSync(dbPath);
+  db.exec('CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)');
+  db.prepare('INSERT INTO ItemTable VALUES (?, ?)').run('cursorAuth/accessToken', 'plain-jwt-token');
+  db.close();
+  const oldHome = process.env.HOME;
+  process.env.HOME = root;
+  try {
+    const creds = load('credentials');
+    creds.setAutoReadEnabled(true);
+    creds.clearCachedToken();
+    await creds.getAccessToken();
+    assert.equal(creds.getCredentialDiagnostics().decryptOutcome, 'plain');
+    creds.clearCachedToken();
+    assert.equal(creds.getCredentialDiagnostics().decryptOutcome, 'plain');
+  } finally {
+    process.env.HOME = oldHome;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('401 retry reloads accessToken before falling back to manual token', async () => {
+  const userId = 'user_12345678901234567890';
+  let accessReads = 0;
+  const credentials = {
+    isAutoReadEnabled: () => true,
+    getUserId: async () => userId,
+    getAccessToken: async () => {
+      accessReads += 1;
+      return accessReads === 1 ? 'jwt-stale' : 'jwt-fresh';
+    },
+    clearCachedToken() {},
+  };
+  let summaryHits = 0;
+  const { api } = apiWithCredentials(credentials, (path) => {
+    if (path.endsWith('usage-summary')) {
+      summaryHits += 1;
+      return summaryHits === 1 ? 401 : 200;
+    }
+    return 200;
+  });
+  const result = await api.fetchUsage();
+  assert.ok(result.snapshot);
+  assert.equal(api.getAuthSource(), 'auto');
+  assert.ok(accessReads >= 2);
 });
 
 test('401 refresh re-reads auto token before falling back to manual', async () => {

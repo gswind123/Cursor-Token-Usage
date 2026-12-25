@@ -9,7 +9,13 @@ import {
   initSecretStorage,
   storeSecretToken,
 } from "./api";
-import { clearCachedToken, getCredentialDiagnostics, setAutoReadEnabled } from "./credentials";
+import {
+  clearCachedToken,
+  getCredentialDiagnostics,
+  isAutoReadEnabled,
+  refreshAutoCredentials,
+  setAutoReadEnabled,
+} from "./credentials";
 import { BudgetMetric, BudgetMonitor } from "./budget";
 import { summarizeModels } from "./modelBreakdown";
 import { summarizeToday } from "./today";
@@ -33,6 +39,7 @@ let diagnosticsChannel: vscode.OutputChannel;
 const STATUS_ICON = "$(graph)";
 const CONSENT_KEY = "cursorTokenUsage.localSessionConsent";
 const BACKOFF_CAP_SECONDS = 600;
+let authBootstrapComplete = false;
 
 export function activate(context: vscode.ExtensionContext): void {
   initSecretStorage(context.secrets);
@@ -64,7 +71,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.onDidChangeWindowState((state) => {
       windowFocused = state.focused;
       startPolling();
-      if (state.focused && hasPollConsumer()) void tracker.poll();
+      if (state.focused && canPoll()) void tracker.poll();
     }),
     ...(typeof vscode.window.onDidChangeActiveColorTheme === "function"
       ? [vscode.window.onDidChangeActiveColorTheme(() => {
@@ -89,9 +96,14 @@ export function activate(context: vscode.ExtensionContext): void {
 
   void (async () => {
     await ensureSessionConsent();
+    authBootstrapComplete = true;
     if (hasPollConsumer()) void tracker.poll(true);
     startPolling();
   })();
+}
+
+function canPoll(): boolean {
+  return authBootstrapComplete && hasPollConsumer();
 }
 
 export function deactivate(): void {
@@ -120,7 +132,7 @@ function startPolling(): void {
     clearTimeout(pollTimer);
     pollTimer = undefined;
   }
-  if (!hasPollConsumer()) return;
+  if (!canPoll()) return;
   pollTimer = setTimeout(() => {
     void tracker.poll().finally(() => startPolling());
   }, currentIntervalSeconds() * 1000);
@@ -600,7 +612,10 @@ async function resetLocalSessionConsent(): Promise<void> {
   }
 }
 
-function showDiagnostics(): void {
+async function showDiagnostics(): Promise<void> {
+  if (isAutoReadEnabled()) {
+    await refreshAutoCredentials();
+  }
   const diag = tracker.diagnostics;
   const snapshot = tracker.lastSnapshot;
   const creds = getCredentialDiagnostics();

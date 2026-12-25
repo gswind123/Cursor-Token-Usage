@@ -29,7 +29,13 @@ export interface CredentialDiagnostics {
 
 let cachedUserId: string | null = null;
 let cachedUserIdSource: UserIdSource = null;
-let tokenCache: { token: string; stamp: number } | null = null;
+let tokenCache: {
+  token: string;
+  stamp: number;
+  decryptOutcome: DecryptOutcome;
+  accessTokenEncrypted: boolean | null;
+  decryptError: string | null;
+} | null = null;
 let autoReadEnabled = false;
 
 const DB_KEYS = [
@@ -72,13 +78,22 @@ export function isAutoReadEnabled(): boolean {
   return autoReadEnabled;
 }
 
+/** Clears in-memory caches only; keeps the last decrypt diagnostics for troubleshooting. */
 export function clearCachedToken(): void {
   cachedUserId = null;
   cachedUserIdSource = null;
   tokenCache = null;
   dbCache = null;
   resetSafeStorageKeyCache();
-  resetDecryptDiagnostics();
+}
+
+/** Re-read local session files and database when auto-read is enabled (updates diagnostics). */
+export async function refreshAutoCredentials(): Promise<CredentialDiagnostics> {
+  if (!isAutoReadEnabled()) {
+    return getCredentialDiagnostics();
+  }
+  await Promise.all([getUserId(), getAccessToken()]);
+  return getCredentialDiagnostics();
 }
 
 function resetDecryptDiagnostics(): void {
@@ -157,6 +172,9 @@ export async function getAccessToken(): Promise<string | null> {
 
   const stamp = dbStamp(dbPath);
   if (tokenCache && tokenCache.stamp === stamp) {
+    lastDiagnostics.decryptOutcome = tokenCache.decryptOutcome;
+    lastDiagnostics.accessTokenEncrypted = tokenCache.accessTokenEncrypted;
+    lastDiagnostics.decryptError = tokenCache.decryptError;
     return tokenCache.token;
   }
 
@@ -178,7 +196,13 @@ export async function getAccessToken(): Promise<string | null> {
   if (!isSafeStorageValue(raw)) {
     lastDiagnostics.decryptOutcome = "plain";
     lastDiagnostics.decryptError = null;
-    tokenCache = { token: raw, stamp };
+    tokenCache = {
+      token: raw,
+      stamp,
+      decryptOutcome: "plain",
+      accessTokenEncrypted: encrypted,
+      decryptError: null,
+    };
     return raw;
   }
 
@@ -189,13 +213,20 @@ export async function getAccessToken(): Promise<string | null> {
     });
     lastDiagnostics.decryptOutcome = "decrypted";
     lastDiagnostics.decryptError = null;
-    tokenCache = { token: plain, stamp };
+    tokenCache = {
+      token: plain,
+      stamp,
+      decryptOutcome: "decrypted",
+      accessTokenEncrypted: encrypted,
+      decryptError: null,
+    };
     return plain;
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     log.appendLine(`解密 accessToken 失败: ${reason}`);
     lastDiagnostics.decryptOutcome = "failed";
     lastDiagnostics.decryptError = reason;
+    tokenCache = null;
     return null;
   }
 }
