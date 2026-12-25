@@ -4,6 +4,8 @@ const crypto = require('node:crypto');
 const {
   SAFE_STORAGE_PREFIX,
   SafeStorageError,
+  WIN_DPAPI_PS_ARGS,
+  WIN_DPAPI_PS_SCRIPT,
   decryptStoredToken,
   isSafeStorageValue,
   resetSafeStorageKeyCache,
@@ -38,6 +40,77 @@ function mockRunner(key = TEST_KEY) {
   return { runCommand, readFile, get dpapiCalls() { return dpapiCalls; }, get stdinSeen() { return stdinSeen; } };
 }
 
+test('Windows DPAPI PowerShell script reads stdin via Console.In, not $input', () => {
+  assert.match(WIN_DPAPI_PS_SCRIPT, /\[Console\]::In\.ReadToEnd\(\)\.Trim\(\)/);
+  assert.doesNotMatch(WIN_DPAPI_PS_SCRIPT, /\$input/);
+  assert.match(WIN_DPAPI_PS_SCRIPT, /IsNullOrEmpty\(\$stdinB64\)/);
+  assert.match(WIN_DPAPI_PS_SCRIPT, /dpapiBlob\.Length -eq 0/);
+  assert.match(WIN_DPAPI_PS_SCRIPT, /DataProtectionScope\]::CurrentUser/);
+  assert.ok(WIN_DPAPI_PS_ARGS.includes('-NoProfile'));
+});
+
+test('non-DPAPI encrypted_key prefix yields a clear SafeStorageError', async () => {
+  resetSafeStorageKeyCache();
+  const localState = JSON.stringify({
+    os_crypt: {
+      encrypted_key: Buffer.from('APPBnot-dpapi').toString('base64'),
+      app_bound_encrypted_key: 'present',
+    },
+  });
+  await assert.rejects(
+    () => decryptStoredToken(buildWindowsBlob('x'), {
+      dbPath: DB_PATH,
+      platform: 'win32',
+      runCommand: async () => { throw new Error('DPAPI should not run'); },
+      readFile: () => localState,
+    }),
+    (err) => {
+      assert.ok(err instanceof SafeStorageError);
+      assert.match(err.message, /prefix is "APPBnot-/);
+      assert.match(err.message, /app_bound_encrypted_key/);
+      return true;
+    },
+  );
+});
+
+test('empty DPAPI protected blob is rejected before PowerShell runs', async () => {
+  resetSafeStorageKeyCache();
+  const localState = JSON.stringify({
+    os_crypt: { encrypted_key: Buffer.from('DPAPI').toString('base64') },
+  });
+  await assert.rejects(
+    () => decryptStoredToken(buildWindowsBlob('token'), {
+      dbPath: DB_PATH,
+      platform: 'win32',
+      runCommand: async () => {
+        throw new Error('PowerShell must not run');
+      },
+      readFile: () => localState,
+    }),
+    /empty protected blob/,
+  );
+});
+
+test('AES-256-GCM failures include payload size in the error', async () => {
+  resetSafeStorageKeyCache();
+  const mock = mockRunner();
+  const short = `${SAFE_STORAGE_PREFIX}${Buffer.from('v10short').toString('base64')}`;
+  await assert.rejects(
+    () => decryptStoredToken(short, {
+      dbPath: DB_PATH,
+      platform: 'win32',
+      runCommand: mock.runCommand,
+      readFile: mock.readFile,
+    }),
+    (err) => {
+      assert.ok(err instanceof SafeStorageError);
+      assert.match(err.message, /v10/);
+      assert.match(err.message, /too short|payload/);
+      return true;
+    },
+  );
+});
+
 test('plaintext JWT passes through without the safe-storage prefix', async () => {
   const jwt = 'eyJhbGciOiJIUzI1NiJ9.payload.signature';
   assert.equal(isSafeStorageValue(jwt), false);
@@ -53,7 +126,11 @@ test('windows v10 AES-256-GCM round-trip with mocked DPAPI', async () => {
   const decrypted = await decryptStoredToken(encrypted, {
     dbPath: DB_PATH,
     platform: 'win32',
-    runCommand: mock.runCommand,
+    runCommand: async (cmd, args, _timeout, stdin) => {
+      assert.equal(cmd, 'powershell.exe');
+      assert.deepEqual(args, [...WIN_DPAPI_PS_ARGS]);
+      return mock.runCommand(cmd, args, _timeout, stdin);
+    },
     readFile: mock.readFile,
   });
   assert.equal(decrypted, token);

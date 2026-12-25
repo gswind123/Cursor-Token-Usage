@@ -78,12 +78,14 @@ export async function decryptStoredToken(value: string, opts: DecryptOptions): P
   const key = await keyPromise;
 
   try {
-    const plain = decryptWithKey(key, payload);
+    const plain = decryptWithKey(key, payload, version);
     log("Access token decrypted");
     return plain;
   } catch (err) {
     keyCache.delete(cacheKey);
-    throw new SafeStorageError(`Could not decrypt the access token: ${(err as Error).message}`);
+    throw new SafeStorageError(
+      `Could not decrypt the access token (${version}, ${payload.length} byte payload): ${(err as Error).message}`,
+    );
   }
 }
 
@@ -141,13 +143,18 @@ async function getMacKey(runCommand: RunCommand): Promise<Buffer> {
   return deriveCbcKey(password, 1003);
 }
 
-const WIN_DPAPI_PS_SCRIPT =
+/** PowerShell 5.1 script: read DPAPI blob from stdin (never use $input — reserved pipeline enumerator). */
+export const WIN_DPAPI_PS_SCRIPT =
   "$ErrorActionPreference='Stop';" +
   "Add-Type -AssemblyName System.Security;" +
-  "$input=[Console]::In.ReadToEnd().Trim();" +
-  "$b=[Convert]::FromBase64String($input);" +
-  "$k=[Security.Cryptography.ProtectedData]::Unprotect($b,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser);" +
+  "$stdinB64=[Console]::In.ReadToEnd().Trim();" +
+  "if([string]::IsNullOrEmpty($stdinB64)){throw 'DPAPI base64 stdin is empty'};" +
+  "$dpapiBlob=[Convert]::FromBase64String($stdinB64);" +
+  "if($dpapiBlob.Length -eq 0){throw 'DPAPI blob decoded to 0 bytes'};" +
+  "$k=[Security.Cryptography.ProtectedData]::Unprotect($dpapiBlob,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser);" +
   "[Console]::Out.Write([Convert]::ToBase64String($k))";
+
+export const WIN_DPAPI_PS_ARGS = ["-NoProfile", "-NonInteractive", "-Command", WIN_DPAPI_PS_SCRIPT] as const;
 
 async function getWindowsKey(
   dbPath: string,
@@ -156,28 +163,46 @@ async function getWindowsKey(
 ): Promise<Buffer> {
   const localStatePath = path.join(path.dirname(dbPath), "..", "..", "Local State");
 
-  let encryptedKeyB64: unknown;
+  let localState: Record<string, unknown>;
   try {
-    const localState = JSON.parse(readFile(localStatePath));
-    encryptedKeyB64 = localState?.os_crypt?.encrypted_key;
+    localState = JSON.parse(readFile(localStatePath)) as Record<string, unknown>;
   } catch (err) {
     throw new SafeStorageError(`Could not read Local State file: ${(err as Error).message}`);
   }
+  const osCrypt = (localState.os_crypt as Record<string, unknown> | undefined) || {};
+  const encryptedKeyB64 = osCrypt.encrypted_key;
   if (typeof encryptedKeyB64 !== "string" || encryptedKeyB64.length === 0) {
     throw new SafeStorageError("Local State has no os_crypt.encrypted_key");
   }
 
   const encryptedKey = Buffer.from(encryptedKeyB64, "base64");
-  if (encryptedKey.subarray(0, DPAPI_PREFIX.length).toString("latin1") !== DPAPI_PREFIX) {
-    throw new SafeStorageError("os_crypt.encrypted_key is not DPAPI-protected");
+  if (encryptedKey.length < DPAPI_PREFIX.length) {
+    throw new SafeStorageError(
+      `os_crypt.encrypted_key decodes to only ${encryptedKey.length} bytes (too short for DPAPI header)`,
+    );
   }
-  const dpapiBlobB64 = encryptedKey.subarray(DPAPI_PREFIX.length).toString("base64");
+  const keyPrefix = encryptedKey.subarray(0, DPAPI_PREFIX.length).toString("latin1");
+  if (keyPrefix !== DPAPI_PREFIX) {
+    const preview = encryptedKey.subarray(0, Math.min(8, encryptedKey.length)).toString("latin1");
+    const hasAppBound = typeof osCrypt.app_bound_encrypted_key === "string";
+    throw new SafeStorageError(
+      `os_crypt.encrypted_key prefix is "${preview}" (${encryptedKey.length} bytes decoded), expected "DPAPI".` +
+        (hasAppBound
+          ? " Local State also has app_bound_encrypted_key (APPB); this build only supports classic DPAPI encrypted_key."
+          : ""),
+    );
+  }
+  const dpapiBlob = encryptedKey.subarray(DPAPI_PREFIX.length);
+  if (dpapiBlob.length === 0) {
+    throw new SafeStorageError("os_crypt.encrypted_key has DPAPI prefix but an empty protected blob");
+  }
+  const dpapiBlobB64 = dpapiBlob.toString("base64");
 
   let keyB64: string;
   try {
     keyB64 = await runCommand(
       "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", WIN_DPAPI_PS_SCRIPT],
+      [...WIN_DPAPI_PS_ARGS],
       KEY_COMMAND_TIMEOUT_MS,
       dpapiBlobB64,
     );
@@ -215,46 +240,61 @@ function deriveCbcKey(password: string, iterations: number): Buffer {
   return crypto.pbkdf2Sync(password, CBC_SALT, iterations, 16, "sha1");
 }
 
-function decryptWithKey(key: CipherKey, payload: Buffer): string {
+function decryptWithKey(key: CipherKey, payload: Buffer, version: string): string {
   if (key.kind === "cbc") {
-    const decipher = crypto.createDecipheriv("aes-128-cbc", key.key, CBC_IV);
-    return Buffer.concat([decipher.update(payload), decipher.final()]).toString("utf8");
+    try {
+      const decipher = crypto.createDecipheriv("aes-128-cbc", key.key, CBC_IV);
+      return Buffer.concat([decipher.update(payload), decipher.final()]).toString("utf8");
+    } catch (err) {
+      throw new Error(`AES-128-CBC decrypt failed for ${version}: ${(err as Error).message}`);
+    }
   }
 
   if (payload.length < GCM_NONCE_LENGTH + GCM_TAG_LENGTH) {
-    throw new Error("ciphertext is too short");
+    throw new Error(
+      `AES-256-GCM payload is too short (${payload.length} bytes; need nonce ${GCM_NONCE_LENGTH} + tag ${GCM_TAG_LENGTH})`,
+    );
   }
   const nonce = payload.subarray(0, GCM_NONCE_LENGTH);
   const tag = payload.subarray(payload.length - GCM_TAG_LENGTH);
   const ciphertext = payload.subarray(GCM_NONCE_LENGTH, payload.length - GCM_TAG_LENGTH);
-  const decipher = crypto.createDecipheriv("aes-256-gcm", key.key, nonce);
-  decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+  if (ciphertext.length === 0) {
+    throw new Error("AES-256-GCM ciphertext is empty after splitting nonce and auth tag");
+  }
+  try {
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key.key, nonce);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+  } catch (err) {
+    throw new Error(
+      `AES-256-GCM decrypt failed (${version}, ciphertext ${ciphertext.length} bytes): ${(err as Error).message}`,
+    );
+  }
 }
 
 const defaultRunCommand: RunCommand = (command, args, timeoutMs, stdin) =>
   new Promise((resolve, reject) => {
-    const child = execFile(
-      command,
-      args,
-      { encoding: "utf8", timeout: timeoutMs, windowsHide: true },
-      (err, stdout, stderr) => {
-        if (err) {
-          const e = err as ExecFileException;
-          const status = e.killed
-            ? "timed out"
-            : e.code === "ENOENT"
-              ? "not found"
-              : `exited with code ${String(e.code)}`;
-          const detail = stderr?.trim();
-          reject(new Error(`${command} ${status}${detail ? `: ${detail}` : ""}`));
-          return;
-        }
-        resolve(stdout);
-      },
-    );
+    const execOptions: {
+      encoding: "utf8";
+      timeout: number;
+      windowsHide: boolean;
+      input?: string;
+    } = { encoding: "utf8", timeout: timeoutMs, windowsHide: true };
     if (stdin !== undefined) {
-      child.stdin?.write(stdin);
+      execOptions.input = stdin;
     }
-    child.stdin?.end();
+    execFile(command, args, execOptions, (err, stdout, stderr) => {
+      if (err) {
+        const e = err as ExecFileException;
+        const status = e.killed
+          ? "timed out"
+          : e.code === "ENOENT"
+            ? "not found"
+            : `exited with code ${String(e.code)}`;
+        const detail = stderr?.trim();
+        reject(new Error(`${command} ${status}${detail ? `: ${detail}` : ""}`));
+        return;
+      }
+      resolve(stdout);
+    });
   });
